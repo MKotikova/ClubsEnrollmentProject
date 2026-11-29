@@ -24,22 +24,26 @@
 <img width="1596" height="853" alt="image" src="https://github.com/user-attachments/assets/e66cfc42-a983-4f56-8799-698aa342d0d1" />
 <img width="1598" height="853" alt="image" src="https://github.com/user-attachments/assets/ed0bbb99-c407-4c56-b7d9-f7221256c81c" />
 
+---
 
 2. **Вкладка "Участники"**: занесение новых участников в базу и удаление уже существующих.
 
 <img width="1597" height="856" alt="image" src="https://github.com/user-attachments/assets/4e16d46d-6a0c-4ba0-ba09-9fc4a2d9198b" />
 <img width="1593" height="847" alt="image" src="https://github.com/user-attachments/assets/93e665c5-a8f3-4687-873b-2d4959aa886e" />
 
+---
 
 3. **Вкладка "Запись на кружки"**: запись участников на кружки и исключение участников из кружков.
 
 <img width="1597" height="856" alt="image" src="https://github.com/user-attachments/assets/4a8a3c81-a4be-4820-b769-afa17314e46f" />
 
+---
 
 4. **Вкладка "Ведомость посещений"**: сохранение и удаление сведений о посещении выбранного занятия участником, отображение уже имеющихся записей для каждого занятия каждого кружка.
 
 <img width="1595" height="853" alt="image" src="https://github.com/user-attachments/assets/47851582-47c5-4623-834e-c2b7f18d6248" />
 
+---
 
 5. **Вкладка "Расписание занятий"**: добавление и удаление занятий кружков. 
 
