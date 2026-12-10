@@ -59,12 +59,7 @@ namespace Project.Tests
 
             Assert.DoesNotThrow(() => chain.Handle(savedClub, savedStudent));
 
-            var enrollment = new Enrollment
-            {
-                ClubId = savedClub.Id,
-                ParticipantId = savedStudent.Id,
-                EnrolledAt = DateTime.Now
-            };
+            var enrollment = new Enrollment(savedClub.Id, savedStudent.Id, DateTime.Now);
             new AddAction<Enrollment>(enrollmentTarget, enrollment).Execute();
 
             using (var verifyDb = new AppDbContext(_testConnectionString))

@@ -2,17 +2,16 @@ using Microsoft.EntityFrameworkCore;
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
 using System.Drawing.Text;
+using static System.Runtime.InteropServices.JavaScript.JSType;
 namespace Project
 {
     public partial class Form1 : Form
     {
+        private readonly IReadable<Club> _clubReader = new ClubsTableTarget();
+        private readonly IReadable<Enrollment> _enrollmentReader = new EnrollmentsTableTarget();
         public Form1()
         {
             InitializeComponent();
-            using (var context = new AppDbContext()) //создание базы данных
-            {
-                context.Database.EnsureCreated();
-            }
             UpdateGrid(new ClubsGridStrategy(), dataGridView1);
             UpdateGrid(new ParticipantsGridStrategy(), dataGridView2);
             UpdateGrid(new LessonsGridStrategy(), dataGridView4);
@@ -81,10 +80,9 @@ namespace Project
         }
         private void UpdateCapacityProgressBar(int clubId) // Обновление progressbar
         {
-            using var db = new AppDbContext();
-            var club = db.Clubs.Find(clubId);
+            var club = _clubReader.FetchAll().FirstOrDefault(c => c.Id == clubId);
             if (club == null) return;
-            int enrolledCount = db.Enrollments.Count(e => e.ClubId == clubId);
+            int enrolledCount = _enrollmentReader.FetchAll().Count(e => e.ClubId == clubId);
             CapacityProgressBar.Minimum = 0;
             CapacityProgressBar.Maximum = club.MaxCapacity;
             CapacityProgressBar.Value = Math.Min(enrolledCount, club.MaxCapacity);
@@ -227,32 +225,24 @@ namespace Project
         }
         private void AddLessonBtn_Click(object sender, EventArgs e) // кнопка добавления занятия
         {
-            string topic = TopicTxtBox.Text;
-            DateTime dateTime = LessonDatePicker.Value.Date + LessonTimePicker.Value.TimeOfDay;
+            DateOnly dateTime = DateOnly.FromDateTime(LessonDatePicker.Value);
             TimeOnly duration = TimeOnly.FromDateTime(DurationTimePicker.Value);
-            int clubId = (int)ClubComboBox.SelectedValue;
-            if (dateTime < DateTime.Now)
+            if (dateTime < DateOnly.FromDateTime(DateTime.Now))
             {
                 MessageBox.Show("Время и дата занятия выставлены неправильно!", "Ошибка ввода");
                 return;
             }
-            if (string.IsNullOrEmpty(topic))
+            if (string.IsNullOrWhiteSpace(TopicTxtBox.Text))
             {
                 MessageBox.Show("Введите тему занятия!", "Ошибка ввода");
                 return;
             }
-            if (ClubComboBox.SelectedValue == null)
+            if (ClubComboBox.SelectedValue is not int clubId)
             {
                 MessageBox.Show("Укажите, к каком кружку относится", "Ошибка ввода");
                 return;
             }
-            var newLesson = new Lesson
-            {
-                Topic = topic,
-                LessonDate = dateTime,
-                Duration = duration,
-                ClubId = clubId
-            };
+            var newLesson = new Lesson(clubId, TopicTxtBox.Text, dateTime, duration);
             ITableTarget<Lesson> table = new LessonsTableTarget();
             TableAction<Lesson> action = new AddAction<Lesson>(table, newLesson);
             action.Execute();
@@ -261,7 +251,7 @@ namespace Project
             {
                 LoadLessonsToComboBox(selectedClubId);
             }
-            InfoTextBox.Text = $"Занятие {topic} запланировано!";
+            InfoTextBox.Text = $"Занятие {TopicTxtBox.Text.Trim()} запланировано!";
         }
         private void DelLessonBtn_Click(object sender, EventArgs e) // кнопка удаления занятия
         {
@@ -291,12 +281,7 @@ namespace Project
                 var ageCheck = new AgeCheckHandler();
                 duplicateCheck.SetNext(capacityCheck).SetNext(ageCheck);
                 duplicateCheck.Handle(club, participant);
-                var newEnrollment = new Enrollment
-                {
-                    ClubId = clubId,
-                    ParticipantId = participantId,
-                    EnrolledAt = DateTime.Now
-                };
+                var newEnrollment = new Enrollment(clubId, participantId);
                 ITableTarget<Enrollment> table = new EnrollmentsTableTarget();
                 TableAction<Enrollment> action = new AddAction<Enrollment>(table, newEnrollment);
                 action.Execute();
@@ -358,11 +343,7 @@ namespace Project
                 using var db = new AppDbContext();
                 var lesson = db.Lessons.Find(lessonId)!;
                 var participant = db.Participants.Find(participantId)!;
-                var newAttRerords = new AttendanceRecord
-                {
-                    LessonId = lessonId,
-                    ParticipantId = participantId,
-                };
+                var newAttRerords = new AttendanceRecord(lessonId, participantId, parsedStatus);
                 newAttRerords.ChangeStatus(parsedStatus);
                 ITableTarget<AttendanceRecord> table = new AttendanceTableTarget();
                 TableAction<AttendanceRecord> action = new AddAction<AttendanceRecord>(table, newAttRerords);
@@ -418,6 +399,35 @@ namespace Project
             }
         }
     }
+    public class EnrollmentService
+    {
+        private readonly IInsertable<Enrollment> _enrollmentInserter;
+        private readonly EnrollmentHandler _validationChain;
+        private readonly string? _connString;
+        public EnrollmentService(
+            IInsertable<Enrollment> enrollmentInserter,
+            EnrollmentHandler validationChain,
+            string? connString = null)
+        {
+            _enrollmentInserter = enrollmentInserter;
+            _validationChain = validationChain;
+            _connString = connString;
+        }
+        public void EnrollParticipant(int clubId, int participantId)
+        {
+            using var db = _connString == null ? new AppDbContext() : new AppDbContext(_connString);
+            using var transaction = db.Database.BeginTransaction(System.Data.IsolationLevel.Serializable);
+
+            var club = db.Clubs.Find(clubId) ?? throw new InvalidOperationException("Кружок не найден.");
+            var participant = db.Participants.Find(participantId) ?? throw new InvalidOperationException("Участник не найден.");
+            _validationChain.Handle(club, participant);
+
+            var enrollment = new Enrollment(clubId, participantId);
+            new AddAction<Enrollment>(_enrollmentInserter, enrollment).Execute();
+
+            transaction.Commit();
+        }
+    }
     public class UniqueParticipantProxy : ITableTarget<Participant> // проверка на дубликата-участника
     {
         private readonly ITableTarget<Participant> _realTarget;
@@ -437,52 +447,85 @@ namespace Project
         public void DeleteRow(int id) => _realTarget.DeleteRow(id);
         public List<Participant> FetchAll() => _realTarget.FetchAll();
     }
-    [Table("clubs")] // таблица кружки
+    [Table("clubs")]
     public class Club
     {
         [Key]
         [Column("id")]
-        public int Id { get; set; }
+        public int Id { get; private set; }
+
         [Required]
         [Column("name")]
-        public string Name { get; set; } = string.Empty;
-        [Column("max_capacity")]
-        public int MaxCapacity { get; set; }
+        public string Name { get; private set; } = string.Empty;
+
         [Column("category")]
-        public string Category { get; set; }
-        [Column("age")]
-        public string Age { get; set; }
-        public bool IsAgeAllowed(int participantAge) //!!!!!!!!!!!!!!!1
+        public string Category { get; private set; } = string.Empty;
+
+        [Column("age_group")]
+        public string Age { get; private set; } = string.Empty;
+
+        [Column("max_capacity")]
+        public int MaxCapacity { get; private set; }
+        private readonly List<Lesson> _lessons = new();
+        private readonly List<Enrollment> _enrollments = new();
+        public IReadOnlyCollection<Lesson> Lessons => _lessons.AsReadOnly();
+        public IReadOnlyCollection<Enrollment> Enrollments => _enrollments.AsReadOnly();
+        private Club() { }
+        public Club(string name, string category, string age, int maxCapacity)
         {
-            if (int.TryParse(Age, out int minAge))
-            {
-                return participantAge >= minAge;
-            }
-            return true;
+            if (string.IsNullOrWhiteSpace(name))
+                throw new ArgumentException("Название кружка не может быть пустым.");
+            if (maxCapacity <= 0)
+                throw new ArgumentException("Вместимость кружка должна быть больше нуля.");
+
+            Name = name.Trim();
+            Category = category;
+            Age = age;
+            MaxCapacity = maxCapacity;
         }
+        public bool IsAgeAllowed(int participantAge)
+        {
+            string cleanAge = Age.Replace("+", "").Trim();
+            return !int.TryParse(cleanAge, out int minAge) || participantAge >= minAge;
+        }
+
         public bool HasFreePlaces(int currentEnrolledCount) => currentEnrolledCount < MaxCapacity;
-        public List<Lesson> Lessons { get; set; } = new();
-        public List<Enrollment> Enrollments { get; set; } = new();
     }
-    [Table("lessons")] // таблица расписания занятий
+    [Table("lessons")]
     public class Lesson
     {
         [Key]
         [Column("id")]
-        public int Id { get; set; }
+        public int Id { get; private set; }
 
+        [Column("club_id")]
+        public int ClubId { get; private set; }
+        public Club Club { get; private set; } = null!;
+
+        [Required]
         [Column("topic")]
-        public string Topic { get; set; } = string.Empty;
+        public string Topic { get; private set; } = string.Empty;
 
         [Column("lesson_date")]
-        public DateTime LessonDate { get; set; }
+        public DateOnly LessonDate { get; private set; }
         [Column("duration")]
-        public TimeOnly Duration {  get; set; }
-        [Column("club_id")]
-        public int ClubId { get; set; }
-        public Club Club { get; set; } = null!;
+        public TimeOnly Duration { get; private set; }
 
-        public List<AttendanceRecord> AttendanceRecords { get; set; } = new();
+        private readonly List<AttendanceRecord> _attendanceRecords = new();
+        public IReadOnlyCollection<AttendanceRecord> AttendanceRecords => _attendanceRecords.AsReadOnly();
+        private Lesson() { } 
+        public Lesson(int clubId, string topic, DateOnly lessonDate, TimeOnly duration)
+        {
+            if (clubId <= 0)
+                throw new ArgumentException("Некорректный ID кружка.");
+            if (string.IsNullOrWhiteSpace(topic))
+                throw new ArgumentException("Тема занятия не может быть пустой.");
+
+            ClubId = clubId;
+            Topic = topic.Trim();
+            LessonDate = lessonDate;
+            Duration = duration;
+        }
     }
     public enum AttendanceStatus
     {
@@ -490,63 +533,118 @@ namespace Project
         Absent,  // Отсутствовал
         Late     // Опоздал
     }
-    [Table("participants")] // Таблица участников
+    [Table("participants")]
     public class Participant
     {
         [Key]
         [Column("id")]
-        public int Id { get; set; }
+        public int Id { get; private set; }
 
         [Required]
         [Column("full_name")]
-        public string FullName { get; set; } = string.Empty;
+        public string FullName { get; private set; } = string.Empty;
+
         [Column("birth_date")]
-        public DateOnly Birth_date { get; set; }
+        public DateOnly Birth_date { get; private set; }
+
         [Column("phone")]
-        public string Phone { get; set; } = string.Empty;
-        public int CalculateAge(DateOnly? onDate = null) //!!!!!!!!!
+        public string Phone { get; private set; } = string.Empty;
+
+        private readonly List<Enrollment> _enrollments = new();
+        private readonly List<AttendanceRecord> _attendanceRecords = new();
+
+        public IReadOnlyCollection<Enrollment> Enrollments => _enrollments.AsReadOnly();
+        public IReadOnlyCollection<AttendanceRecord> AttendanceRecords => _attendanceRecords.AsReadOnly();
+
+        private Participant() { }
+
+        public Participant(string fullName, DateOnly birthDate, string phone)
+        {
+            if (string.IsNullOrWhiteSpace(fullName))
+                throw new ArgumentException("ФИО не может быть пустым.");
+            if (fullName.Any(char.IsDigit))
+                throw new ArgumentException("ФИО не должно содержать цифры.");
+            if (birthDate > DateOnly.FromDateTime(DateTime.Today))
+                throw new ArgumentException("Дата рождения не может быть в будущем.");
+
+            FullName = fullName.Trim();
+            Birth_date = birthDate;
+            Phone = string.IsNullOrWhiteSpace(phone) ? "Не указан" : phone.Trim();
+        }
+
+        public int CalculateAge(DateOnly? onDate = null)
         {
             var today = onDate ?? DateOnly.FromDateTime(DateTime.Today);
             int age = today.Year - Birth_date.Year;
             if (Birth_date > today.AddYears(-age)) age--;
             return age;
         }
-        public List<Enrollment> Enrollments { get; set; } = new();
-        public List<AttendanceRecord> AttendanceRecords { get; set; } = new();
     }
-    [Table("enrollments")] // Таблица записи на кружки
+    [Table("enrollments")]
     public class Enrollment
     {
         [Key]
         [Column("id")]
-        public int Id { get; set; }
+        public int Id { get; private set; }
+
         [Column("club_id")]
-        public int ClubId { get; set; }
-        public Club Club { get; set; } = null!;
+        public int ClubId { get; private set; }
+        public Club Club { get; private set; } = null!;
+
         [Column("participant_id")]
-        public int ParticipantId { get; set; }
-        public Participant Participant { get; set; } = null!;
+        public int ParticipantId { get; private set; }
+        public Participant Participant { get; private set; } = null!;
+
         [Column("enrolled_at")]
-        public DateTime EnrolledAt { get; set; } = DateTime.Now;
+        public DateTime EnrolledAt { get; private set; }
+
+        private Enrollment() { }
+
+        public Enrollment(int clubId, int participantId, DateTime? enrolledAt = null)
+        {
+            if (clubId <= 0 || participantId <= 0)
+                throw new ArgumentException("Некорректные данные для зачисления.");
+
+            ClubId = clubId;
+            ParticipantId = participantId;
+            EnrolledAt = enrolledAt ?? DateTime.Now;
+        }
     }
-    [Table("attendance_records")] // Таблица ведомости посещений
+    [Table("attendance_records")]
     public class AttendanceRecord
     {
         [Key]
         [Column("id")]
-        public int Id { get; set; }
+        public int Id { get; private set; }
+
         [Column("lesson_id")]
-        public int LessonId { get; set; }
-        public Lesson Lesson { get; set; } = null!;
+        public int LessonId { get; private set; }
+        public Lesson Lesson { get; private set; } = null!;
+
         [Column("participant_id")]
-        public int ParticipantId { get; set; }
-        public Participant Participant { get; set; } = null!;
+        public int ParticipantId { get; private set; }
+        public Participant Participant { get; private set; } = null!;
+
         [Column("status")]
-        public AttendanceStatus Status { get; set; } = AttendanceStatus.Present;
+        public AttendanceStatus Status { get; private set; } = AttendanceStatus.Present;
+
+        private AttendanceRecord() { }
+
+        public AttendanceRecord(int lessonId, int participantId, AttendanceStatus status = AttendanceStatus.Present)
+        {
+            if (lessonId <= 0 || participantId <= 0)
+                throw new ArgumentException("Некорректные данные для отметки посещения.");
+
+            LessonId = lessonId;
+            ParticipantId = participantId;
+            ChangeStatus(status);
+        }
+
         public void ChangeStatus(AttendanceStatus newStatus)
         {
             if (!Enum.IsDefined(typeof(AttendanceStatus), newStatus))
                 throw new ArgumentException("Недопустимый статус посещения.");
+
             Status = newStatus;
         }
     }
@@ -597,39 +695,21 @@ namespace Project
     {
         public override Club CreateClub(string name, int capacity, string age)
         {
-            return new Club
-            {
-                Name = $"[Спорт] {name}",
-                Category = "Спорт",
-                Age = age,
-                MaxCapacity = capacity
-            };
+            return new Club($"[Спорт] {name}", "Спорт", age, capacity);
         }
     }
     public class TechClubCreator : ClubCreator // технический кружок
     {
         public override Club CreateClub(string name, int capacity, string age)
         {
-            return new Club
-            {
-                Name = $"[IT] {name}",
-                Category = "IT и технологии",
-                Age = age,
-                MaxCapacity = capacity
-            };
+            return new Club($"[IT] {name}", "IT", age, capacity);
         }
     }
     public class GeneralClubCreator : ClubCreator // кружок "прочее"
     {
         public override Club CreateClub(string name, int capacity, string age)
         {
-            return new Club
-            {
-                Name = name,
-                Category = "Прочее",
-                Age = age,
-                MaxCapacity = capacity
-            };
+            return new Club($"[Прочее] {name}", "Прочее", age, capacity);
         }
     }
     public interface IInsertable<T> { void InsertRow(T item); } //интерфейс добавления строки в таблицу
@@ -638,49 +718,33 @@ namespace Project
 
     public abstract class TableAction<T> where T : class
     {
-        protected readonly ITableTarget<T> _target;
-
-        protected TableAction(ITableTarget<T> target)
-        {
-            _target = target;
-        }
-
         public abstract void Execute();
     }
     public class AddAction<T> : TableAction<T> where T : class // добавление записи в выбранную таблицу
     {
+        private readonly IInsertable<T> _target;
         private readonly T _newItem;
 
-        public AddAction(ITableTarget<T> target, T newItem) : base(target)
+        public AddAction(IInsertable<T> target, T newItem)
         {
+            _target = target;
             _newItem = newItem;
         }
 
-        public override void Execute()
-        {
-            _target.InsertRow(_newItem);
-        }
+        public override void Execute() => _target.InsertRow(_newItem);
     }
     public class DeleteAction<T> : TableAction<T> where T : class // Удаление записи из выбранной таблицы
     {
+        private readonly IDeletable _target;
         private readonly int _idToDelete;
-
-        public DeleteAction(ITableTarget<T> target, int idToDelete) : base(target)
+        public DeleteAction(IDeletable target, int idToDelete)
         {
+            _target = target;
             _idToDelete = idToDelete;
         }
-
-        public override void Execute()
-        {
-            _target.DeleteRow(_idToDelete);
-        }
+        public override void Execute() => _target.DeleteRow(_idToDelete);
     }
-    public interface ITableTarget<T> where T : class // Интерфейс выбора конкретной таблицы БД
-    {
-        void InsertRow(T item);
-        void DeleteRow(int id);
-        List<T> FetchAll();
-    }
+    public interface ITableTarget<T> : IInsertable<T>, IDeletable, IReadable<T> where T : class { }
     public class ClubsTableTarget : ITableTarget<Club> // таблица Кружки
     {
         private readonly string? _connString;
@@ -964,39 +1028,33 @@ namespace Project
             grid.Columns["ID_Занятия"].Width = 100;
         }
     }
-    public class ParticipantBuilder // Строитель - создание участника
+    public class ParticipantBuilder
     {
-        private readonly Participant _participant = new();
+        private string _fullName = string.Empty;
+        private DateOnly _birthDate;
+        private string _phone = string.Empty;
 
         public ParticipantBuilder SetFullName(string fullName)
         {
-            if (string.IsNullOrWhiteSpace(fullName))
-                throw new ArgumentException("ФИО участника не может быть пустым.");
-
-            if (fullName.Any(char.IsDigit))
-                throw new ArgumentException("ФИО не должно содержать цифры.");
-
-            _participant.FullName = fullName.Trim();
+            _fullName = fullName;
             return this;
         }
+
         public ParticipantBuilder SetBirthDate(DateOnly birthDate)
         {
-            if (birthDate > DateOnly.FromDateTime(DateTime.Today))
-                throw new ArgumentException("Дата рождения не может быть в будущем.");
-
-            _participant.Birth_date = birthDate;
+            _birthDate = birthDate;
             return this;
         }
+
         public ParticipantBuilder SetPhone(string? phone)
         {
-            _participant.Phone = string.IsNullOrWhiteSpace(phone) ? "Не указан" : phone.Trim();
+            _phone = phone ?? string.Empty;
             return this;
         }
+
         public Participant Build()
         {
-            if (string.IsNullOrEmpty(_participant.FullName))
-                throw new InvalidOperationException("Нельзя создать участника без ФИО.");
-            return _participant;
+            return new Participant(_fullName, _birthDate, _phone);
         }
     }
     public abstract class EnrollmentHandler // проверка при зачислении
