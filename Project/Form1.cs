@@ -337,12 +337,22 @@ namespace Project
                 }
             }
         }
+
         private void AttSaveBtn_Click(object sender, EventArgs e) // кнопка сохранения ведомости о посещении 
         {
-            int clubId = (int)AttClubComboBox.SelectedValue;
-            int lessonId = (int)AttLessonComboBox.SelectedValue;
-            string status = AttStatusComboBox.Text;
-            int participantId = (int)AttPersonComboBox.SelectedValue;
+            if (AttClubComboBox.SelectedValue is not int clubId || AttLessonComboBox.SelectedValue is not int lessonId || AttPersonComboBox.SelectedValue is not int participantId)
+            {
+                MessageBox.Show("Невозможно сохранить: убедитесь, что выбраны кружок, занятие и участник!",
+                                "Внимание", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            AttendanceStatus parsedStatus = AttStatusComboBox.Text switch
+            {
+                "Присутствовал" => AttendanceStatus.Present,
+                "Отсутствовал" => AttendanceStatus.Absent,
+                "Опоздал" => AttendanceStatus.Late,
+                _ => throw new InvalidOperationException("Выберите корректный статус посещения!")
+            };
             try
             {
                 using var db = new AppDbContext();
@@ -352,8 +362,8 @@ namespace Project
                 {
                     LessonId = lessonId,
                     ParticipantId = participantId,
-                    Status = status
                 };
+                newAttRerords.ChangeStatus(parsedStatus);
                 ITableTarget<AttendanceRecord> table = new AttendanceTableTarget();
                 TableAction<AttendanceRecord> action = new AddAction<AttendanceRecord>(table, newAttRerords);
                 action.Execute();
@@ -442,6 +452,15 @@ namespace Project
         public string Category { get; set; }
         [Column("age")]
         public string Age { get; set; }
+        public bool IsAgeAllowed(int participantAge) //!!!!!!!!!!!!!!!1
+        {
+            if (int.TryParse(Age, out int minAge))
+            {
+                return participantAge >= minAge;
+            }
+            return true;
+        }
+        public bool HasFreePlaces(int currentEnrolledCount) => currentEnrolledCount < MaxCapacity;
         public List<Lesson> Lessons { get; set; } = new();
         public List<Enrollment> Enrollments { get; set; } = new();
     }
@@ -465,6 +484,12 @@ namespace Project
 
         public List<AttendanceRecord> AttendanceRecords { get; set; } = new();
     }
+    public enum AttendanceStatus
+    {
+        Present, // Присутствовал
+        Absent,  // Отсутствовал
+        Late     // Опоздал
+    }
     [Table("participants")] // Таблица участников
     public class Participant
     {
@@ -479,7 +504,13 @@ namespace Project
         public DateOnly Birth_date { get; set; }
         [Column("phone")]
         public string Phone { get; set; } = string.Empty;
-
+        public int CalculateAge(DateOnly? onDate = null) //!!!!!!!!!
+        {
+            var today = onDate ?? DateOnly.FromDateTime(DateTime.Today);
+            int age = today.Year - Birth_date.Year;
+            if (Birth_date > today.AddYears(-age)) age--;
+            return age;
+        }
         public List<Enrollment> Enrollments { get; set; } = new();
         public List<AttendanceRecord> AttendanceRecords { get; set; } = new();
     }
@@ -511,22 +542,37 @@ namespace Project
         public int ParticipantId { get; set; }
         public Participant Participant { get; set; } = null!;
         [Column("status")]
-        public string Status { get; set; } = "Присутствовал";
+        public AttendanceStatus Status { get; set; } = AttendanceStatus.Present;
+        public void ChangeStatus(AttendanceStatus newStatus)
+        {
+            if (!Enum.IsDefined(typeof(AttendanceStatus), newStatus))
+                throw new ArgumentException("Недопустимый статус посещения.");
+            Status = newStatus;
+        }
     }
     public class AppDbContext : DbContext // база данных
     {
+        private readonly string _connectionString;
+        public AppDbContext()
+        {
+            _connectionString = Environment.GetEnvironmentVariable("CLUBS_DB_CONN")
+                ?? "Server=localhost;Database=ClubsDb;Trusted_Connection=True;TrustServerCertificate=True;";
+        }
+        public AppDbContext(string customConnectionString)
+        {
+            _connectionString = customConnectionString;
+        }
+
+        protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
+        {
+            optionsBuilder.UseSqlServer(_connectionString);
+        }
         public DbSet<Club> Clubs { get; set; }
         public DbSet<Participant> Participants { get; set; }
         public DbSet<Lesson> Lessons { get; set; }
         public DbSet<AttendanceRecord> AttendanceRecords { get; set; }
         public DbSet<Enrollment> Enrollments { get; set; }
 
-        protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
-        {
-            string connectionString = "Server=localhost;Database=ClubsDb;Trusted_Connection=True;TrustServerCertificate=True;";
-
-            optionsBuilder.UseSqlServer(connectionString);
-        }
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
             base.OnModelCreating(modelBuilder);
@@ -637,83 +683,103 @@ namespace Project
     }
     public class ClubsTableTarget : ITableTarget<Club> // таблица Кружки
     {
+        private readonly string? _connString;
+        public ClubsTableTarget(string? connString = null) => _connString = connString;
+        private AppDbContext CreateContext() =>
+            _connString == null ? new AppDbContext() : new AppDbContext(_connString);
+
         public void InsertRow(Club item)
         {
-            using var db = new AppDbContext();
+            using var db = CreateContext();
             db.Clubs.Add(item);
             db.SaveChanges();
         }
 
         public void DeleteRow(int id)
         {
-            using var db = new AppDbContext();
+            using var db = CreateContext();
             var club = db.Clubs.Find(id);
             if (club != null) { db.Clubs.Remove(club); db.SaveChanges(); }
         }
 
         public List<Club> FetchAll()
         {
-            using var db = new AppDbContext();
+            using var db = CreateContext();
             return db.Clubs.ToList();
         }
     }
     public class ParticipantsTableTarget : ITableTarget<Participant> // таблица Участники
     {
+        private readonly string? _connString;
+        public ParticipantsTableTarget(string? connString = null) => _connString = connString;
+        private AppDbContext CreateContext() =>
+            _connString == null ? new AppDbContext() : new AppDbContext(_connString);
         public void InsertRow(Participant item)
         {
-            using var db = new AppDbContext();
+            using var db = CreateContext();
             db.Participants.Add(item);
             db.SaveChanges();
         }
         public void DeleteRow(int id)
         {
-            using var db = new AppDbContext();
+            using var db = CreateContext();
             var p = db.Participants.Find(id);
             if (p != null) { db.Participants.Remove(p); db.SaveChanges(); }
         }
         public List<Participant> FetchAll()
         {
-            using var db = new AppDbContext();
+            using var db = CreateContext();
             return db.Participants.ToList();
         }
     }
     public class LessonsTableTarget : ITableTarget<Lesson> // таблица Занятия
     {
+        private readonly string? _connString;
+        public LessonsTableTarget(string? connString = null) => _connString = connString;
+        private AppDbContext CreateContext() =>
+            _connString == null ? new AppDbContext() : new AppDbContext(_connString);
         public void InsertRow(Lesson item)
         {
-            using var db = new AppDbContext();
+            using var db = CreateContext();
             db.Lessons.Add(item);
             db.SaveChanges();
         }
         public void DeleteRow(int id)
         {
-            using var db = new AppDbContext();
+            using var db = CreateContext();
             var p = db.Lessons.Find(id);
             if (p != null) { db.Lessons.Remove(p); db.SaveChanges(); }
         }
         public List<Lesson> FetchAll()
         {
-            using var db = new AppDbContext();
+            using var db = CreateContext();
             return db.Lessons.ToList();
         }
     }
     public class EnrollmentsTableTarget : ITableTarget<Enrollment> // таблица Запись на кружки
     {
+        private readonly string? _connString;
+        public EnrollmentsTableTarget(string? connString = null)
+        {
+            _connString = connString;
+        }
+        private AppDbContext CreateContext() =>
+            _connString == null ? new AppDbContext() : new AppDbContext(_connString);
         public void InsertRow(Enrollment item)
         {
-            using var db = new AppDbContext();
+            using var db = CreateContext();
             db.Enrollments.Add(item);
             db.SaveChanges();
         }
         public void DeleteRow(int id)
         {
-            using var db = new AppDbContext();
+            using var db = CreateContext();
             var p = db.Enrollments.Find(id);
             if (p != null) { db.Enrollments.Remove(p); db.SaveChanges(); }
         }
         public List<Enrollment> FetchAll()
         {
-            using var db = new AppDbContext();
+            using var db = CreateContext();
             return db.Enrollments
                 .Include(e => e.Participant)
                 .Include(e => e.Club)
@@ -722,21 +788,25 @@ namespace Project
     }
     public class AttendanceTableTarget : ITableTarget<AttendanceRecord> // таблица Ведомость о посещениях
     {
+        private readonly string? _connString;
+        public AttendanceTableTarget(string? connString = null) => _connString = connString;
+        private AppDbContext CreateContext() =>
+            _connString == null ? new AppDbContext() : new AppDbContext(_connString);
         public void InsertRow(AttendanceRecord item)
         {
-            using var db = new AppDbContext();
+            using var db = CreateContext();
             db.AttendanceRecords.Add(item);
             db.SaveChanges();
         }
         public void DeleteRow(int id)
         {
-            using var db = new AppDbContext();
+            using var db = CreateContext();
             var p = db.AttendanceRecords.Find(id);
             if (p != null) { db.AttendanceRecords.Remove(p); db.SaveChanges(); }
         }
         public List<AttendanceRecord> FetchAll()
         {
-            using var db = new AppDbContext();
+            using var db = CreateContext();
             return db.AttendanceRecords
                 .Include(e => e.Participant)
                 .Include(e => e.Lesson)
@@ -878,7 +948,12 @@ namespace Project
                     Тема_Занятия = p.Lesson.Topic,
                     Id_Участника = p.ParticipantId,
                     Участник = p.Participant.FullName,
-                    Статус = p.Status
+                    Статус = p.Status switch
+                    {
+                        AttendanceStatus.Present => "Присутствовал",
+                        AttendanceStatus.Absent => "Отсутствовал",
+                        _ => "Опоздал"
+                    }
                 })
                 .ToList();
             grid.DataSource = filteredList;
@@ -939,17 +1014,21 @@ namespace Project
     }
     public class DuplicateEnrollmentHandler : EnrollmentHandler // проверка на дубликат
     {
+        private readonly ITableTarget<Enrollment> _enrollmentTarget;
+        public DuplicateEnrollmentHandler(ITableTarget<Enrollment>? enrollmentTarget = null)
+        {
+            _enrollmentTarget = enrollmentTarget ?? new EnrollmentsTableTarget();
+        }
         public override void Handle(Club club, Participant participant)
         {
-            using var db = new AppDbContext();
-            bool alreadyEnrolled = db.Enrollments
+            bool alreadyEnrolled = _enrollmentTarget.FetchAll()
                 .Any(e => e.ClubId == club.Id && e.ParticipantId == participant.Id);
             if (alreadyEnrolled)
                 throw new InvalidOperationException($"Участник {participant.FullName} уже записан в кружок «{club.Name}»!");
             base.Handle(club, participant);
         }
     }
-    public class CapacityCheckHandler : EnrollmentHandler // проверка по количеству мест
+    public class CapacityCheckHandler : EnrollmentHandler
     {
         private readonly ITableTarget<Enrollment> _enrollmentTarget;
         public CapacityCheckHandler(ITableTarget<Enrollment>? enrollmentTarget = null)
@@ -959,29 +1038,27 @@ namespace Project
         public override void Handle(Club club, Participant participant)
         {
             int currentCount = _enrollmentTarget.FetchAll().Count(e => e.ClubId == club.Id);
+            if (!club.HasFreePlaces(currentCount))
+                throw new InvalidOperationException($"В кружке «{club.Name}» больше нет свободных мест!");
 
-            if (currentCount >= club.MaxCapacity)
-                throw new InvalidOperationException($"В кружке «{club.Name}» больше нет свободных мест (лимит: {club.MaxCapacity})!");
             base.Handle(club, participant);
         }
     }
     public class AgeCheckHandler : EnrollmentHandler // проверка возраста
     {
         private readonly ITableTarget<Participant> _participantTarget;
+
         public AgeCheckHandler(ITableTarget<Participant>? participantTarget = null)
         {
             _participantTarget = participantTarget ?? new ParticipantsTableTarget();
         }
+
         public override void Handle(Club club, Participant participant)
         {
-            var birthDate = _participantTarget.FetchAll()
-                .Where(p => p.Id == participant.Id)
-                .Select(p => p.Birth_date)
-                .FirstOrDefault();
-            var today = DateOnly.FromDateTime(DateTime.Today);
-            int age = today.Year - birthDate.Year;
-            if (birthDate > today.AddYears(-age)) age--;
-            if (int.Parse(club.Age) > age)
+            var targetParticipant = _participantTarget.FetchAll()
+                .FirstOrDefault(p => p.Id == participant.Id) ?? participant;
+            int age = targetParticipant.CalculateAge();
+            if (!club.IsAgeAllowed(age))
                 throw new InvalidOperationException($"Участник младше минимального возраста кружка!");
             base.Handle(club, participant);
         }
