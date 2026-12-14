@@ -30,7 +30,6 @@ namespace Project.Tests
             using var db = new AppDbContext(_testConnectionString);
             db.Database.EnsureDeleted();
         }
-
         [Test]
         public void FullEnrollmentWorkflow_SavesAndReadsFromSqlServer()
         {

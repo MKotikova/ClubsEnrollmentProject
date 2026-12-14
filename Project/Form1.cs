@@ -227,6 +227,7 @@ namespace Project
         {
             DateOnly dateTime = DateOnly.FromDateTime(LessonDatePicker.Value);
             TimeOnly duration = TimeOnly.FromDateTime(DurationTimePicker.Value);
+            TimeOnly lessonTime = TimeOnly.FromDateTime(LessonTimePicker.Value);
             if (dateTime < DateOnly.FromDateTime(DateTime.Now))
             {
                 MessageBox.Show("Время и дата занятия выставлены неправильно!", "Ошибка ввода");
@@ -242,7 +243,7 @@ namespace Project
                 MessageBox.Show("Укажите, к каком кружку относится", "Ошибка ввода");
                 return;
             }
-            var newLesson = new Lesson(clubId, TopicTxtBox.Text, dateTime, duration);
+            var newLesson = new Lesson(clubId, TopicTxtBox.Text, dateTime, duration, lessonTime);
             ITableTarget<Lesson> table = new LessonsTableTarget();
             TableAction<Lesson> action = new AddAction<Lesson>(table, newLesson);
             action.Execute();
@@ -269,26 +270,25 @@ namespace Project
         }
         private void EnrollBtn_Click(object sender, EventArgs e) // кнопка зачисления участника в кружок
         {
-            int clubId = (int)SelectedClubComboBox.SelectedValue;
-            int participantId = (int)SelectedParticipComboBox.SelectedValue;
+            if (SelectedClubComboBox.SelectedValue is not int clubId || SelectedParticipComboBox.SelectedValue is not int participantId)
+            {
+                MessageBox.Show("Выберите кружок и участника!", "Внимание", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
             try
             {
-                using var db = new AppDbContext();
-                var club = db.Clubs.Find(clubId)!;
-                var participant = db.Participants.Find(participantId)!;
-                var duplicateCheck = new DuplicateEnrollmentHandler();
-                var capacityCheck = new CapacityCheckHandler();
-                var ageCheck = new AgeCheckHandler();
-                duplicateCheck.SetNext(capacityCheck).SetNext(ageCheck);
-                duplicateCheck.Handle(club, participant);
-                var newEnrollment = new Enrollment(clubId, participantId);
-                ITableTarget<Enrollment> table = new EnrollmentsTableTarget();
-                TableAction<Enrollment> action = new AddAction<Enrollment>(table, newEnrollment);
-                action.Execute();
+
+                var service = new EnrollmentService();
+                service.EnrollParticipant(clubId, participantId);
+
                 UpdateGrid(new EnrollmentGridStrategy(clubId), dataGridView5);
                 UpdateCapacityProgressBar(clubId);
-                LoadAttParticipantsToComboBox(clubId);
-                MessageBox.Show("Участник успешно зачислен!", "Успех", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                InfoTextBox.Text = "Участник успешно зачислен!";
+                MessageBox.Show(
+                    "Участник успешно зачислен!",
+                    "Успех",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information);
             }
             catch (InvalidOperationException ex)
             {
@@ -325,35 +325,37 @@ namespace Project
 
         private void AttSaveBtn_Click(object sender, EventArgs e) // кнопка сохранения ведомости о посещении 
         {
-            if (AttClubComboBox.SelectedValue is not int clubId || AttLessonComboBox.SelectedValue is not int lessonId || AttPersonComboBox.SelectedValue is not int participantId)
+            if (AttClubComboBox.SelectedValue is not int clubId ||
+        AttLessonComboBox.SelectedValue is not int lessonId ||
+        AttPersonComboBox.SelectedValue is not int participantId)
             {
-                MessageBox.Show("Невозможно сохранить: убедитесь, что выбраны кружок, занятие и участник!",
-                                "Внимание", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                InfoTextBox.Text = "Выберите кружок, занятие и участника!";
                 return;
             }
-            AttendanceStatus parsedStatus = AttStatusComboBox.Text switch
-            {
-                "Присутствовал" => AttendanceStatus.Present,
-                "Отсутствовал" => AttendanceStatus.Absent,
-                "Опоздал" => AttendanceStatus.Late,
-                _ => throw new InvalidOperationException("Выберите корректный статус посещения!")
-            };
+
             try
             {
-                using var db = new AppDbContext();
-                var lesson = db.Lessons.Find(lessonId)!;
-                var participant = db.Participants.Find(participantId)!;
-                var newAttRerords = new AttendanceRecord(lessonId, participantId, parsedStatus);
-                newAttRerords.ChangeStatus(parsedStatus);
+                AttendanceStatus parsedStatus = AttStatusComboBox.Text switch
+                {
+                    "Присутствовал" => AttendanceStatus.Present,
+                    "Отсутствовал" => AttendanceStatus.Absent,     
+                    "Опоздал" => AttendanceStatus.Late,
+                    _ => throw new InvalidOperationException("Выберите корректный статус посещения!")
+                };
+
+                var newAttRecord = new AttendanceRecord(lessonId, participantId, parsedStatus);
+                newAttRecord.ChangeStatus(parsedStatus);
+
                 ITableTarget<AttendanceRecord> table = new AttendanceTableTarget();
-                TableAction<AttendanceRecord> action = new AddAction<AttendanceRecord>(table, newAttRerords);
+                TableAction<AttendanceRecord> action = new AddAction<AttendanceRecord>(table, newAttRecord);
                 action.Execute();
+
                 UpdateGrid(new AttendanceGridStrategy(clubId, lessonId), dataGridView3);
-                MessageBox.Show("Запись успешно сохранена!", "Успех", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                InfoTextBox.Text = "Запись о посещении успешно сохранена!";
             }
-            catch (InvalidOperationException ex)
+            catch (Exception ex)
             {
-                MessageBox.Show(ex.Message, "Не удалось сохранить", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                InfoTextBox.Text = $"Ошибка: {ex.Message}";
             }
         }
         private void AttClubComboBox_SelectedIndexChanged(object sender, EventArgs e) // действия при изменеии выбранного клуба во вкладке ведомости о посещении
@@ -404,6 +406,13 @@ namespace Project
         private readonly IInsertable<Enrollment> _enrollmentInserter;
         private readonly EnrollmentHandler _validationChain;
         private readonly string? _connString;
+        public EnrollmentService(string? connString = null)
+            : this(
+                new EnrollmentsTableTarget(connString),
+                BuildDefaultChain(connString),
+                connString)
+        {
+        }
         public EnrollmentService(
             IInsertable<Enrollment> enrollmentInserter,
             EnrollmentHandler validationChain,
@@ -412,6 +421,17 @@ namespace Project
             _enrollmentInserter = enrollmentInserter;
             _validationChain = validationChain;
             _connString = connString;
+        }
+        private static EnrollmentHandler BuildDefaultChain(string? connString)
+        {
+            var enrollmentTarget = new EnrollmentsTableTarget(connString);
+            var participantTarget = new ParticipantsTableTarget(connString);
+
+            var chain = new DuplicateEnrollmentHandler(enrollmentTarget);
+            chain.SetNext(new CapacityCheckHandler(enrollmentTarget))
+                 .SetNext(new AgeCheckHandler(participantTarget));
+
+            return chain;
         }
         public void EnrollParticipant(int clubId, int participantId)
         {
@@ -508,13 +528,15 @@ namespace Project
 
         [Column("lesson_date")]
         public DateOnly LessonDate { get; private set; }
+        [Column("lesson_time")]
+        public TimeOnly LessonTime { get; private set; }
         [Column("duration")]
         public TimeOnly Duration { get; private set; }
 
         private readonly List<AttendanceRecord> _attendanceRecords = new();
         public IReadOnlyCollection<AttendanceRecord> AttendanceRecords => _attendanceRecords.AsReadOnly();
         private Lesson() { } 
-        public Lesson(int clubId, string topic, DateOnly lessonDate, TimeOnly duration)
+        public Lesson(int clubId, string topic, DateOnly lessonDate, TimeOnly duration, TimeOnly lessonTime)
         {
             if (clubId <= 0)
                 throw new ArgumentException("Некорректный ID кружка.");
@@ -525,6 +547,7 @@ namespace Project
             Topic = topic.Trim();
             LessonDate = lessonDate;
             Duration = duration;
+            LessonTime = lessonTime;
         }
     }
     public enum AttendanceStatus

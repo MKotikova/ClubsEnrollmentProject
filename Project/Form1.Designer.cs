@@ -798,7 +798,7 @@
             // 
             AttStatusComboBox.DropDownStyle = ComboBoxStyle.DropDownList;
             AttStatusComboBox.FormattingEnabled = true;
-            AttStatusComboBox.Items.AddRange(new object[] { "Присутствовал", "Отсутствие по неизвестной причине", "Отсутствие по уважительной причине" });
+            AttStatusComboBox.Items.AddRange(new object[] { "Присутствовал", "Отсутствовал", "Опоздал" });
             AttStatusComboBox.Location = new Point(213, 214);
             AttStatusComboBox.Name = "AttStatusComboBox";
             AttStatusComboBox.Size = new Size(311, 28);
