@@ -9,8 +9,8 @@ using Project;
 namespace Project.Tests
 {
     [TestFixture]
-    [Apartment(ApartmentState.STA)] // Обязательно для WinForms
-    [Platform("Win")]               // Пропускается на macOS, запускается на Windows
+    [Apartment(ApartmentState.STA)]
+    [Platform("Win")]               
     public class FormE2ETests
     {
         private string _testConnString = null!;
@@ -41,7 +41,7 @@ namespace Project.Tests
             using var form = new Form1();
             form.Show();
 
-            // Находим элементы формы через рефлексию (так как поля контролов private в Designer.cs)
+           
             var clubNameBox = GetControl<TextBox>(form, "ClubNameTxtBox");
             var capacityBox = GetControl<TextBox>(form, "CapacityTxtBox");
             var categoryBox = GetControl<ComboBox>(form, "CategoryComboBox");
@@ -58,7 +58,6 @@ namespace Project.Tests
                 categoryBox.SelectedIndex = validCategoryIndex;
             else
                 categoryBox.Text = "ИТ";
-            // Имитируем действия пользователя
             if (ageBox.Items.Count > 0)
                 ageBox.SelectedIndex = 0;
             else
@@ -67,7 +66,6 @@ namespace Project.Tests
             createClubBtn.PerformClick();
             Application.DoEvents();
 
-            // Проверяем, что кружок появился в таблице на форме
             Assert.That(clubsGrid.Rows.Count, Is.EqualTo(1));
             Assert.That(clubsGrid.Rows[0].Cells["Название"].Value?.ToString(), Does.Contain("Робототехника"));
         }
