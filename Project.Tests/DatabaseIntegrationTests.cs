@@ -8,6 +8,7 @@ using Project;
 namespace Project.Tests
 {
     [TestFixture]
+    [Platform("Win")]
     [Category("Integration")]
     public class DatabaseIntegrationTests
     {
